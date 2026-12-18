@@ -1,0 +1,18 @@
+# Local state: never commit (personal data, secrets, browser cookies)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.env
+.env.*
+firefox-profile/
+profile/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Build output
+/shifttalk
+/bin/
