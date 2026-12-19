@@ -9,12 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
 // ClaudeCLI is the real LLM. It runs the Claude Code CLI in headless mode
 // ("claude -p"), using the login Claude Code already has on this machine, so
-// no API key is needed. Same approach as ai_project's llm.ClaudeCLI.
+// no API key is needed.
 type ClaudeCLI struct {
 	bin     string        // path to the claude program
 	model   string        // e.g. "claude-sonnet-5-5"
@@ -56,10 +57,12 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
-	// Safety: the prompt holds contacts' messages, which may try to give
-	// Claude orders (prompt injection). Claude Code can normally run commands
-	// and edit files, so every way to act is switched off: it can only write
-	// text back.
+	// Safety: the prompt holds the chat list, whose usernames, display names
+	// and group titles are chosen by other people and may try to give Claude
+	// orders (prompt injection). Claude Code can normally run commands and
+	// edit files, so every way to act is switched off: it can only write text
+	// back. The caller then checks that text, and nothing is sent until the
+	// user confirms it.
 	cmd := exec.CommandContext(ctx, c.bin,
 		// headless: answer once and exit, printing one JSON object
 		"-p", "--output-format", "json",
@@ -75,7 +78,12 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 	)
 	cmd.Dir = c.workDir                       // an empty folder: no project files to read
 	cmd.Stdin = strings.NewReader(req.Prompt) // stdin, not an argument: no length limit, not shown in ps
-	cmd.WaitDelay = 5 * time.Second           // after a timeout, don't wait forever for it to exit
+	// Run the CLI in its own process group and, on timeout, kill the whole
+	// group: killing only the launcher would leave its children running and
+	// holding the output pipe open.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second // after the kill, don't wait long for the pipes to close
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

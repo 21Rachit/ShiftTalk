@@ -9,7 +9,7 @@ import (
 // Request is one call to the model.
 type Request struct {
 	System string // instructions
-	Prompt string // the chat, presented as untrusted data
+	Prompt string // the chat list and the command; names in it are untrusted data
 }
 
 // Result is one answer from the model.

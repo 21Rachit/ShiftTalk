@@ -1,6 +1,7 @@
-// Package voice is an optional side feature (AUTOREPLY_VOICE=1): the user
+// Package voice is the heart of ShiftTalk: the user holds Left Shift and
 // speaks a command ("send a message to alex saying ...", "did she reply?")
-// and the Assistant carries it out in an existing Instagram chat.
+// and the Assistant carries it out in an existing Instagram chat. A send is
+// read back first and only happens after the user says yes.
 package voice
 
 import (
@@ -135,7 +136,7 @@ func problemText(err error) string {
 	case errors.Is(err, inbox.ErrCheckpoint):
 		return "Instagram is showing a security check. Open the bot's Firefox and clear it, then try again."
 	case errors.Is(err, inbox.ErrLoggedOut):
-		return "Instagram logged the bot out. Run `autoreply login` again."
+		return "Instagram logged the bot out. Run `shifttalk login` again."
 	}
 	return err.Error()
 }
@@ -150,11 +151,8 @@ func newSendID() string {
 // @username added only if another chat has the same name; just the
 // @username if the profile has no name; a group's title.
 func (a *Assistant) label(th inbox.Thread) string {
-	switch {
-	case th.Group:
-		return th.Peer
-	case th.Name == "":
-		return "@" + th.Peer
+	if th.Group || th.Name == "" {
+		return fullLabel(th)
 	}
 	for _, other := range a.chats {
 		if other.ID != th.ID && squash(other.Name) == squash(th.Name) {

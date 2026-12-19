@@ -1,8 +1,9 @@
 // Package inbox is the seam to Instagram. Callers talk to an Inbox and
 // never to the browser directly.
 //
-// Adapters: FakeInbox (scripted, for tests) and, later, FirefoxInbox (the
-// real thing, driving the user's Firefox profile through Playwright).
+// Adapters: FakeInbox (scripted, for tests) and FirefoxInbox (the real thing:
+// Playwright's Firefox on the tool's own copy of a Firefox profile, so the
+// user's everyday Firefox is never touched).
 package inbox
 
 import (

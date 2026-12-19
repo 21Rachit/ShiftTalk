@@ -171,7 +171,7 @@ int main(void) {
     if (!CGPreflightListenEventAccess()) {
         CGRequestListenEventAccess();
         say("keyerror needs Input Monitoring permission: System Settings > Privacy & Security > "
-            "Input Monitoring, turn on ShiftTalk, then restart autoreply");
+            "Input Monitoring, turn on ShiftTalk, then restart shifttalk");
     } else {
         CGEventMask mask = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventKeyDown);
         tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly,

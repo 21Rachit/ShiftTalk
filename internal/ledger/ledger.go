@@ -42,7 +42,4 @@ func Open(path string) (*Ledger, error) {
 	return &Ledger{db: db, now: time.Now}, nil
 }
 
-// SetClock replaces the Ledger's clock (time.Now by default). For tests.
-func (l *Ledger) SetClock(now func() time.Time) { l.now = now }
-
 func (l *Ledger) Close() error { return l.db.Close() }

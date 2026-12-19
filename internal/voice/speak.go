@@ -51,13 +51,18 @@ func (s *Speaker) Say(text string) {
 	s.mu.Lock()
 	s.stop = cancel
 	s.mu.Unlock()
-	cmd := exec.CommandContext(ctx, "say", spokenText(text))
+	cmd := exec.CommandContext(ctx, "say", sayArgs(text)...)
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return
 	}
 	go func() { cmd.Wait(); cancel() }()
 }
+
+// sayArgs is the argument list for `say`. The text can start with a name that
+// other people choose, so "--" comes first: without it a name like "-o/tmp/x"
+// would be read as an option, and nothing would be spoken.
+func sayArgs(text string) []string { return []string{"--", spokenText(text)} }
 
 // Stop cuts off anything being said (for example, when the user starts
 // talking, so the microphone doesn't record the computer).

@@ -80,48 +80,6 @@ func (l *Ledger) RecordMessage(m Message) (bool, error) {
 	return isNew, nil
 }
 
-// RecentMessages returns the last n messages of a chat, oldest first.
-func (l *Ledger) RecentMessages(threadID string, n int) ([]Message, error) {
-	return l.queryMessages("recent messages",
-		`SELECT id, thread_id, direction, text, ts FROM (
-			SELECT id, thread_id, direction, text, ts, rowid AS r FROM messages
-			WHERE thread_id = ? ORDER BY ts DESC, rowid DESC LIMIT ?
-		) ORDER BY ts, r`,
-		threadID, n)
-}
-
-// IgnoredMessages returns the latest n messages the bot decided needed no
-// reply, newest first.
-func (l *Ledger) IgnoredMessages(n int) ([]Message, error) {
-	return l.queryMessages("ignored messages",
-		`SELECT id, thread_id, direction, text, ts FROM messages
-		 WHERE handled_by = ? ORDER BY ts DESC, rowid DESC LIMIT ?`,
-		handledIgnored, n)
-}
-
-// handledHistory marks messages recorded by ImportHistory.
-const handledHistory = "history"
-
-// ImportHistory records the inbox's existing messages on the very first run,
-// all as already handled: nothing becomes pending, nothing is paused, no
-// sends are linked. Already-recorded messages are left alone.
-func (l *Ledger) ImportHistory(msgs []Message) error {
-	tx, err := l.db.Begin()
-	if err != nil {
-		return fmt.Errorf("import history: %w", err)
-	}
-	defer tx.Rollback() // no-op after Commit
-	for _, m := range msgs {
-		if _, err := tx.Exec(
-			`INSERT OR IGNORE INTO messages (id, thread_id, direction, text, ts, handled_by) VALUES (?, ?, ?, ?, ?, ?)`,
-			m.ID, m.ThreadID, string(m.Direction), m.Text, m.TS, handledHistory,
-		); err != nil {
-			return fmt.Errorf("import history: %w", err)
-		}
-	}
-	return tx.Commit()
-}
-
 // Seen reports whether a message with this id has been recorded.
 func (l *Ledger) Seen(msgID string) (bool, error) {
 	var one int
@@ -130,28 +88,6 @@ func (l *Ledger) Seen(msgID string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
-}
-
-// PendingMessages returns inbound messages not yet settled (replied to, held,
-// or ignored), oldest first. The bot decides on each pending message's thread.
-// Paused chats are left out until the user resumes them.
-func (l *Ledger) PendingMessages() ([]Message, error) {
-	return l.queryMessages("pending messages",
-		`SELECT id, thread_id, direction, text, ts FROM messages
-		 WHERE direction = ? AND handled_by IS NULL
-		   AND thread_id NOT IN (SELECT thread_id FROM paused_chats)
-		 ORDER BY ts, rowid`,
-		string(Inbound))
-}
-
-// handledIgnored marks messages the bot decided need no reply.
-const handledIgnored = "ignored"
-
-// MarkHandled settles the given inbound messages without a reply (the bot
-// decided none is needed). Pass exactly the messages the decision was based
-// on: anything that arrived meanwhile stays pending.
-func (l *Ledger) MarkHandled(msgIDs ...string) error {
-	return markHandled(l.db, handledIgnored, msgIDs)
 }
 
 // markHandled records what settled each still-pending message. It runs on a
@@ -219,24 +155,4 @@ func (l *Ledger) Origin(msgID string) (Origin, error) {
 	default:
 		return FromUser, nil
 	}
-}
-
-// queryMessages runs a query selecting id, thread_id, direction, text, ts.
-func (l *Ledger) queryMessages(what, query string, args ...any) ([]Message, error) {
-	rows, err := l.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	defer rows.Close()
-	var out []Message
-	for rows.Next() {
-		var m Message
-		var dir string
-		if err := rows.Scan(&m.ID, &m.ThreadID, &dir, &m.Text, &m.TS); err != nil {
-			return nil, err
-		}
-		m.Direction = Direction(dir)
-		out = append(out, m)
-	}
-	return out, rows.Err()
 }

@@ -14,8 +14,8 @@ import (
 )
 
 // The bot runs its own copy of a Firefox profile, so it starts logged in to
-// Instagram without touching the user's everyday Firefox (D17: the user chose
-// a full copy and accepted the risk of a second copy of their cookies).
+// Instagram without touching the user's everyday Firefox. It is a full copy,
+// which means a second copy of the user's cookies on disk.
 
 // FirefoxProfile is one profile listed in Firefox's profiles.ini.
 type FirefoxProfile struct {

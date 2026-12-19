@@ -27,6 +27,7 @@ type Helper struct {
 	done    chan struct{}
 	close   sync.Once
 	wait    func() error
+	timeout time.Duration // how long a command may wait for its reply
 }
 
 // Launcher starts the helper process and returns its input, its output, and
@@ -85,29 +86,58 @@ func AppLauncher(app string) Launcher {
 		go func() { f, err := os.OpenFile(inPath, os.O_WRONLY, 0); inc <- opened{f, err} }()
 		go func() { f, err := os.OpenFile(outPath, os.O_RDONLY, 0); outc <- opened{f, err} }()
 		var in, out *os.File
+		var inGot, outGot bool // whether that open's result was received
+		// abort gives up: stop the app, release any open that is still
+		// waiting for the other end, close what was opened, remove the folder.
+		abort := func() {
+			cmd.Process.Kill()
+			if !inGot {
+				if f, err := os.OpenFile(inPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+					f.Close()
+				}
+				go func() {
+					if o := <-inc; o.f != nil {
+						o.f.Close()
+					}
+				}()
+			}
+			if !outGot {
+				if f, err := os.OpenFile(outPath, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+					f.Close()
+				}
+				go func() {
+					if o := <-outc; o.f != nil {
+						o.f.Close()
+					}
+				}()
+			}
+			if in != nil {
+				in.Close()
+			}
+			if out != nil {
+				out.Close()
+			}
+			os.RemoveAll(dir)
+		}
 		timeout := time.After(15 * time.Second)
 		for in == nil || out == nil {
 			select {
 			case o := <-inc:
+				inGot = true
 				if o.err != nil {
+					abort()
 					return nil, nil, nil, o.err
 				}
 				in = o.f
 			case o := <-outc:
+				outGot = true
 				if o.err != nil {
+					abort()
 					return nil, nil, nil, o.err
 				}
 				out = o.f
 			case <-timeout:
-				cmd.Process.Kill()
-				// Unblock the opens still waiting, then give up.
-				if f, err := os.OpenFile(inPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-					f.Close()
-				}
-				if f, err := os.OpenFile(outPath, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
-					f.Close()
-				}
-				os.RemoveAll(dir)
+				abort()
 				return nil, nil, nil, errors.New("the ShiftTalk helper app did not start")
 			}
 		}
@@ -129,6 +159,7 @@ func StartHelper(ctx context.Context, launch Launcher, ffmpeg string) (*Helper, 
 		probs:   make(chan string, 4),
 		replies: make(chan string, 4),
 		done:    make(chan struct{}),
+		timeout: 10 * time.Second,
 	}
 	go h.read(out)
 	return h, nil
@@ -185,6 +216,15 @@ func (h *Helper) command(cmd, want string) error {
 		return errors.New("the voice helper stopped")
 	default:
 	}
+	// Replies carry no command id, so a reply left over from an earlier
+	// command would be read as the answer to this one. Drop any.
+	for drained := false; !drained; {
+		select {
+		case <-h.replies:
+		default:
+			drained = true
+		}
+	}
 	if _, err := io.WriteString(h.in, cmd+"\n"); err != nil {
 		return fmt.Errorf("voice helper: %w", err)
 	}
@@ -196,7 +236,11 @@ func (h *Helper) command(cmd, want string) error {
 		return errors.New(strings.TrimPrefix(reply, "error "))
 	case <-h.done:
 		return errors.New("the voice helper stopped")
-	case <-time.After(10 * time.Second):
+	case <-time.After(h.timeout):
+		// We no longer know what state the helper is in (it may still be
+		// recording). Stop it: closing its input makes it exit and discard
+		// any recording, and Done then tells the console.
+		go h.Close()
 		return errors.New("the voice helper did not answer")
 	}
 }

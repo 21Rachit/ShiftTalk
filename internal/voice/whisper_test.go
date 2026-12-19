@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // Seam 3: Whisper.Transcribe, against a fake whisper-cli script that records
@@ -104,5 +105,23 @@ func TestTranscribeIsHintedWithChatNames(t *testing.T) {
 	raw, _ = os.ReadFile(argsFile)
 	if strings.Contains(string(raw), "--prompt") {
 		t.Fatalf("hint given without names: %q", raw)
+	}
+}
+
+// Names that start with a letter outside ASCII reach Whisper intact.
+func TestTranscribeHintKeepsNonASCIINames(t *testing.T) {
+	w, argsFile := fakeWhisper(t, "hello", "", 0)
+	if _, err := w.Transcribe(context.Background(), "/tmp/said.wav", "élodie", "राहुल", "sam"); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.Valid(args) {
+		t.Fatalf("whisper got invalid UTF-8: %q", args)
+	}
+	if want := "Names: Élodie, राहुल, Sam."; !strings.Contains(string(args), want) {
+		t.Fatalf("args %q lack %q", args, want)
 	}
 }

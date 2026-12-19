@@ -3,7 +3,6 @@ package ledger
 import (
 	"fmt"
 	"strings"
-	"time"
 )
 
 // The outbox log: the bot's own replies, recorded as an intent BEFORE the
@@ -35,6 +34,24 @@ CREATE TABLE IF NOT EXISTS sends (
 	sent_at   INTEGER NOT NULL -- unix seconds when the send began, by the Ledger's clock
 );`
 
+// insertSend writes the intent to send text as a new "intended" send. It
+// reports false, having written nothing, if a send with this id already
+// exists.
+func (l *Ledger) insertSend(ex execer, sendID, threadID, text string) (bool, error) {
+	res, err := ex.Exec(
+		`INSERT OR IGNORE INTO sends (send_id, thread_id, text, norm, state, sent_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		sendID, threadID, text, normalizeText(text), string(SendIntended), l.now().Unix(),
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
 // BeginSend records the intent to send text in a thread. Call it BEFORE
 // touching the browser, so a crash mid-send leaves a trace to check on restart.
 //
@@ -50,18 +67,11 @@ func (l *Ledger) BeginSend(sendID, threadID, text string, handles ...string) (bo
 	}
 	defer tx.Rollback() // no-op after Commit
 
-	res, err := tx.Exec(
-		`INSERT OR IGNORE INTO sends (send_id, thread_id, text, norm, state, sent_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		sendID, threadID, text, normalizeText(text), string(SendIntended), l.now().Unix(),
-	)
+	started, err := l.insertSend(tx, sendID, threadID, text)
 	if err != nil {
 		return false, fmt.Errorf("begin send: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("begin send: %w", err)
-	}
-	if n == 0 {
+	if !started {
 		return false, nil // already started: settle nothing, send nothing
 	}
 	if err := markHandled(tx, sendID, handles); err != nil {
@@ -87,15 +97,12 @@ func (l *Ledger) BeginUserSend(sendID, threadID, text string) (bool, error) {
 	}
 	defer tx.Rollback() // no-op after Commit
 
-	res, err := tx.Exec(
-		`INSERT OR IGNORE INTO sends (send_id, thread_id, text, norm, state, sent_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		sendID, threadID, text, normalizeText(text), string(SendIntended), l.now().Unix(),
-	)
+	started, err := l.insertSend(tx, sendID, threadID, text)
 	if err != nil {
 		return false, fmt.Errorf("begin user send: %w", err)
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return false, err // already started: change nothing, send nothing
+	if !started {
+		return false, nil // already started: change nothing, send nothing
 	}
 	if _, err := tx.Exec(
 		`UPDATE messages SET handled_by = ? WHERE thread_id = ? AND direction = ? AND handled_by IS NULL`,
@@ -107,26 +114,6 @@ func (l *Ledger) BeginUserSend(sendID, threadID, text string) (bool, error) {
 		return false, fmt.Errorf("begin user send: %w", err)
 	}
 	return true, nil
-}
-
-// SendTimesSince returns when each send at or after since began, oldest
-// first. Every attempt counts, including unclear ones: the Pacer uses these
-// for the daily cap.
-func (l *Ledger) SendTimesSince(since time.Time) ([]time.Time, error) {
-	rows, err := l.db.Query(`SELECT sent_at FROM sends WHERE sent_at >= ? ORDER BY sent_at`, since.Unix())
-	if err != nil {
-		return nil, fmt.Errorf("send times: %w", err)
-	}
-	defer rows.Close()
-	var out []time.Time
-	for rows.Next() {
-		var sec int64
-		if err := rows.Scan(&sec); err != nil {
-			return nil, err
-		}
-		out = append(out, time.Unix(sec, 0))
-	}
-	return out, rows.Err()
 }
 
 func (l *Ledger) MarkVerified(sendID string) error { return l.setSendState(sendID, SendVerified) }

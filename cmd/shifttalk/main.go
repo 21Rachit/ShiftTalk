@@ -117,7 +117,7 @@ func login(cfg app.Config, home string) error {
 	}
 }
 
-// chooseProfile copies one of the user's Firefox profiles for the bot (D17),
+// chooseProfile copies one of the user's Firefox profiles for the tool,
 // or makes an empty one to log in to by hand.
 func chooseProfile(dst, home string, ask func(string) string) error {
 	profiles, err := app.FirefoxProfiles(app.FirefoxRoot(home))
@@ -162,7 +162,7 @@ func voiceOnly(cfg app.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if _, err := os.Stat(cfg.ProfileDir); err != nil {
-		return fmt.Errorf("the bot has no Firefox profile yet (%s): run `shifttalk login` first", cfg.ProfileDir)
+		return fmt.Errorf("the tool has no Firefox profile yet (%s): run `shifttalk login` first", cfg.ProfileDir)
 	}
 	llm, err := brain.NewClaudeCLI(cfg.ClaudeBin, cfg.LLMModel, cfg.LLMTimeout)
 	if err != nil {
@@ -202,13 +202,9 @@ func buildVoiceApp() (string, error) {
 func voiceCheck(cfg app.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ffmpeg, err := exec.LookPath("ffmpeg")
+	ffmpeg, w, err := voiceTools(cfg)
 	if err != nil {
-		return errors.New("ffmpeg not found: brew install ffmpeg")
-	}
-	whisperBin, err := exec.LookPath(cfg.WhisperBin)
-	if err != nil {
-		return errors.New("whisper-cli not found: brew install whisper-cpp")
+		return err
 	}
 	appPath, err := buildVoiceApp()
 	if err != nil {
@@ -249,7 +245,6 @@ keys:
 		fmt.Println("   No Left Shift seen. Turn on " + voice.AppName + " in System Settings > Privacy & Security > Input Monitoring, then run this again.")
 	}
 
-	w := voice.Whisper{Bin: whisperBin, Model: cfg.WhisperModel, Lang: cfg.WhisperLang, Timeout: time.Minute}
 	dir, err := os.MkdirTemp("", "shifttalk-check-")
 	if err != nil {
 		return err
@@ -300,26 +295,38 @@ func loudness(path string) string {
 	return "average " + mean + ", peak " + peak
 }
 
+// voiceTools finds the two programs voice needs (ffmpeg records the
+// microphone, whisper-cli turns speech into text), checks the Whisper model
+// is there, and returns the Whisper settings. voice-check and the real voice
+// mode both use it, so the check tests what the real thing uses.
+func voiceTools(cfg app.Config) (ffmpeg string, w voice.Whisper, err error) {
+	ffmpeg, err = exec.LookPath("ffmpeg")
+	if err != nil {
+		return "", w, errors.New("ffmpeg not found: brew install ffmpeg")
+	}
+	whisperBin, err := exec.LookPath(cfg.WhisperBin)
+	if err != nil {
+		return "", w, fmt.Errorf("whisper-cli not found (%q): brew install whisper-cpp", cfg.WhisperBin)
+	}
+	if _, err := os.Stat(cfg.WhisperModel); err != nil {
+		return "", w, fmt.Errorf("no Whisper model at %s (set AUTOREPLY_WHISPER_MODEL): %w", cfg.WhisperModel, err)
+	}
+	return ffmpeg, voice.Whisper{Bin: whisperBin, Model: cfg.WhisperModel, Lang: cfg.WhisperLang, Timeout: time.Minute}, nil
+}
+
 // startVoice turns on the voice commands: hold Left
 // Shift and speak, or type a command, in this terminal.
 func startVoice(ctx context.Context, cfg app.Config, in inbox.Inbox, llm brain.LLM, l *ledger.Ledger) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("voice needs macOS (microphone and Shift key)")
 	}
-	whisperBin, err := exec.LookPath(cfg.WhisperBin)
+	ffmpeg, whisper, err := voiceTools(cfg)
 	if err != nil {
-		return fmt.Errorf("voice: whisper-cli not found (%q): brew install whisper-cpp", cfg.WhisperBin)
-	}
-	if _, err := os.Stat(cfg.WhisperModel); err != nil {
-		return fmt.Errorf("voice: no Whisper model at %s (set AUTOREPLY_WHISPER_MODEL): %w", cfg.WhisperModel, err)
-	}
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return errors.New("voice: ffmpeg not found: brew install ffmpeg")
+		return err
 	}
 	c := &voice.Console{
 		Assistant: voice.NewAssistant(in, llm, l),
-		Whisper:   voice.Whisper{Bin: whisperBin, Model: cfg.WhisperModel, Lang: cfg.WhisperLang, Timeout: time.Minute},
+		Whisper:   whisper,
 		Mic:       cfg.Mic,
 		FFmpeg:    ffmpeg,
 		In:        os.Stdin,
@@ -328,10 +335,10 @@ func startVoice(ctx context.Context, cfg app.Config, in inbox.Inbox, llm brain.L
 	if cfg.Speak {
 		c.Speaker = &voice.Speaker{}
 	}
-	if app, err := buildVoiceApp(); err != nil {
+	if appPath, err := buildVoiceApp(); err != nil {
 		fmt.Println("Voice:", err, "- you can still type commands.")
 	} else {
-		c.Launch = voice.AppLauncher(app)
+		c.Launch = voice.AppLauncher(appPath)
 	}
 	go func() {
 		if err := c.Run(ctx); err != nil {
